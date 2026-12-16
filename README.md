@@ -54,9 +54,10 @@ Download the jar that matches your Minecraft version:
 | `voicechat-musicbot-<version>+26.1.2.jar` | 26.1 – 26.1.2 |
 | `voicechat-musicbot-<version>+26.2.jar` | 26.2 |
 | `voicechat-musicbot-<version>+26.3.jar` | 26.3 |
+| `voicechat-musicbot-<version>+26.4.jar` | 26.4 |
 
 These are exactly the versions Simple Voice Chat publishes Fabric builds for. The mod was built and tested against
-Simple Voice Chat **2.6.24**.
+Simple Voice Chat **2.6.24** (**2.6.28** on 26.4, the first release for it is 2.6.27).
 
 ### External tools (downloaded automatically)
 
@@ -391,7 +392,7 @@ builds all versions and collects the jars in `build/libs/`. To build a single ve
 - Version specific code is collected in `src/main/java/de/musicbot/compat/McCompat.java`. Comments like
   `//? if >=1.21.5 {` are Stonecutter conditions: inactive branches stay commented out and are swapped in when the
   matching version is built.
-- `src/` is always written for the **active version** (`stonecutter.active` in `stonecutter.gradle`, 26.3 by default).
+- `src/` is always written for the **active version** (`stonecutter.active` in `stonecutter.gradle`, 26.4 by default).
   To work on another version in your IDE, run `gradlew "Set active project to 1.21.1"`. Switch back with
   `gradlew "Reset active project"` before committing.
 - Start the game for a version with `gradlew :1.21.1:runClient` (run directory: `versions/1.21.1/run/`).

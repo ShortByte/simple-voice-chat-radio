@@ -4,7 +4,6 @@ import de.musicbot.audio.MusicPlayer;
 import de.musicbot.config.BotConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.util.Mth;
 
 /**
  * Nods the bot's head on every detected beat. The rotation is sent to the server with the normal
@@ -52,7 +51,7 @@ public class HeadBobber {
         // Remove last tick's offset, so mouse movement / teleports keep working, then add the new one
         float offset = envelope * config.headBobStrength;
         float base = self.getXRot() - applied;
-        float pitch = Mth.clamp(base + offset, -90F, 90F);
+        float pitch = Math.clamp(base + offset, -90F, 90F);
         self.setXRot(pitch);
         applied = pitch - base;
     }
