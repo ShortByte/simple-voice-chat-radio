@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1
+
+- Supports Minecraft 26.4
+- Fixed: config text that an editor saved with the wrong encoding (e.g. `Â»` instead of `»` in message patterns) is
+  repaired when the config is loaded. The config is now saved with escapes like `\u00bb` for such characters, so
+  other editors cannot break them again
+
 ## 1.1.0
 
 - Playlists: new `playlist <URL>` command adds a whole playlist, also from a link to a video inside it
