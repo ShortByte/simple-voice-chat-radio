@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - API for other apps and mods, see [API.md](API.md):
   - REST API under `/api/v1` on the web panel's server: JSON endpoints for everything the panel can do, and a live
