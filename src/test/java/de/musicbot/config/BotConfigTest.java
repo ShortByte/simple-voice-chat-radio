@@ -43,6 +43,41 @@ class BotConfigTest {
     }
 
     @Test
+    void writesAsciiThatReadsBack() throws IOException {
+        String escaped = BotConfig.escapeNonAscii(JSON);
+        assertTrue(escaped.chars().allMatch(c -> c < 128), escaped);
+        Path file = dir.resolve("musicbot.json");
+        Files.writeString(file, escaped, StandardCharsets.US_ASCII);
+        assertEquals("^PN » (?<sender>[A-Za-z0-9_]+) • (?<message>.+)$", BotConfig.read(file).systemMessagePatterns.getFirst());
+    }
+
+    @Test
+    void repairsMisreadText() {
+        String pattern = "^PN » von: (?:[^ •]* • )?(?<sender>.+)$";
+        String utf8 = new String(pattern.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);
+        assertEquals(pattern, BotConfig.repairEncoding(utf8));
+        String ansi = new String(pattern.getBytes(StandardCharsets.UTF_8), Charset.forName("windows-1252"));
+        assertEquals(pattern, BotConfig.repairEncoding(ansi));
+        String twice = new String(ansi.getBytes(StandardCharsets.UTF_8), Charset.forName("windows-1252"));
+        assertEquals(pattern, BotConfig.repairEncoding(twice));
+    }
+
+    @Test
+    void keepsCorrectText() {
+        for (String text : List.of("plain", "» • für", "Ärger", "븎")) {
+            assertEquals(text, BotConfig.repairEncoding(text));
+        }
+    }
+
+    @Test
+    void repairsMisreadFile() throws IOException {
+        Path file = dir.resolve("musicbot.json");
+        String misread = new String(JSON.getBytes(StandardCharsets.UTF_8), Charset.forName("windows-1252"));
+        Files.writeString(file, misread, StandardCharsets.UTF_8);
+        assertEquals("^PN » (?<sender>[A-Za-z0-9_]+) • (?<message>.+)$", BotConfig.read(file).systemMessagePatterns.getFirst());
+    }
+
+    @Test
     void rejectsInvalidJson() throws IOException {
         Path file = dir.resolve("musicbot.json");
         Files.writeString(file, "{\"owners\": [\"ShortByte\",}", StandardCharsets.UTF_8);

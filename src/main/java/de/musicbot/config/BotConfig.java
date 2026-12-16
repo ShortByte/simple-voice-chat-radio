@@ -8,7 +8,10 @@ import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.IOException;
 import java.io.Writer;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -234,12 +237,77 @@ public class BotConfig {
             json = new String(bytes, Charset.isSupported("windows-1252") ? Charset.forName("windows-1252") : StandardCharsets.ISO_8859_1);
         }
         if (json.startsWith("﻿")) json = json.substring(1); // UTF-8 BOM, e.g. from Notepad
+        BotConfig config;
         try {
-            BotConfig config = GSON.fromJson(json, BotConfig.class);
-            return config == null ? new BotConfig() : config;
+            config = GSON.fromJson(json, BotConfig.class);
         } catch (JsonParseException e) {
             throw new IOException(e.getMessage(), e);
         }
+        if (config == null) return new BotConfig();
+        config.repairEncoding();
+        return config;
+    }
+
+    /**
+     * Writes every character outside ASCII as an escape like {@code \u00bb}, so editors and terminals with
+     * another encoding cannot break characters like "»" in message patterns. Outside of strings Gson only writes ASCII.
+     */
+    static String escapeNonAscii(String json) {
+        StringBuilder sb = new StringBuilder(json.length());
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c < 128) {
+                sb.append(c);
+            } else {
+                sb.append("\\u%04x".formatted((int) c));
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Repairs text that an editor saved with the wrong encoding, e.g. "Â»" instead of "»". */
+    private void repairEncoding() {
+        try {
+            for (Field field : BotConfig.class.getFields()) {
+                if (Modifier.isStatic(field.getModifiers())) continue;
+                Object value = field.get(this);
+                if (value instanceof String s) {
+                    field.set(this, repairEncoding(s));
+                } else if (value instanceof List<?> list && list.stream().allMatch(String.class::isInstance)) {
+                    field.set(this, new ArrayList<>(list.stream().map(o -> repairEncoding((String) o)).toList()));
+                }
+            }
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Undoes UTF-8 text that was decoded as Latin-1 or Windows-1252, also several times in a row. Normal text stays
+     * unchanged, because a single "ä" or "»" is no valid UTF-8 when encoded with those charsets.
+     */
+    static String repairEncoding(String text) {
+        for (int round = 0; round < 3; round++) {
+            String fixed = decodeMisreadUtf8(text);
+            if (fixed == null || fixed.equals(text)) break;
+            MusicBotClient.LOGGER.warn("Repaired wrongly encoded config text: '{}' -> '{}'", text, fixed);
+            text = fixed;
+        }
+        return text;
+    }
+
+    private static String decodeMisreadUtf8(String text) {
+        if (text.chars().allMatch(c -> c < 128)) return null;
+        for (String charset : List.of("ISO-8859-1", "windows-1252")) {
+            if (!Charset.isSupported(charset)) continue;
+            try {
+                ByteBuffer bytes = Charset.forName(charset).newEncoder().encode(CharBuffer.wrap(text));
+                return StandardCharsets.UTF_8.newDecoder().decode(bytes).toString();
+            } catch (CharacterCodingException ignored) {
+                // not representable in this charset, or not valid UTF-8 afterwards: not misread with it
+            }
+        }
+        return null;
     }
 
     public synchronized void save() {
@@ -247,7 +315,7 @@ public class BotConfig {
         try {
             Files.createDirectories(file.getParent());
             try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
-                GSON.toJson(this, writer);
+                writer.write(escapeNonAscii(GSON.toJson(this)));
             }
         } catch (IOException e) {
             MusicBotClient.LOGGER.error("Failed to save {}", file, e);
