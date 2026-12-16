@@ -12,12 +12,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 
 /**
  * Downloads tracks one after another into the {@link Library} (audio only, via yt-dlp).
@@ -42,32 +44,47 @@ public class LibraryDownloader {
     }
 
     /**
-     * Queues downloads. {@code report} receives user-facing messages (called from the download thread).
+     * @param saved  library entries of the saved tracks
+     * @param errors one message per failed track, e.g. "Title: live streams cannot be saved"
      */
-    public void downloadAll(List<Track> tracks, String requestedBy, Consumer<String> report) {
-        boolean single = tracks.size() == 1;
+    public record Result(List<Library.Entry> saved, List<String> errors) {
+    }
+
+    /**
+     * Queues downloads, one after another.
+     *
+     * @return completes when every track is saved or failed
+     */
+    public CompletableFuture<Result> downloadAll(List<Track> tracks, String requestedBy) {
+        List<Library.Entry> saved = Collections.synchronizedList(new ArrayList<>());
+        List<String> errors = Collections.synchronizedList(new ArrayList<>());
+        CompletableFuture<Result> result = new CompletableFuture<>();
+        if (tracks.isEmpty()) {
+            result.complete(new Result(List.of(), List.of()));
+            return result;
+        }
         AtomicInteger left = new AtomicInteger(tracks.size());
-        AtomicInteger saved = new AtomicInteger();
-        AtomicInteger failed = new AtomicInteger();
         pending.addAndGet(tracks.size());
         for (Track track : tracks) {
-            executor.execute(() -> {
-                try {
-                    int position = download(track, requestedBy);
-                    saved.incrementAndGet();
-                    if (single) report.accept("Saved as #" + position + ": " + track.title());
-                } catch (Exception e) {
-                    failed.incrementAndGet();
-                    MusicBotClient.LOGGER.warn("Download failed for {}", track.source(), e);
-                    if (single) report.accept("Download failed: " + e.getMessage());
-                } finally {
-                    pending.decrementAndGet();
-                    if (!single && left.decrementAndGet() == 0) {
-                        report.accept("Downloads finished: " + saved.get() + " saved" + (failed.get() > 0 ? ", " + failed.get() + " failed" : "") + ".");
+            try {
+                executor.execute(() -> {
+                    try {
+                        Library.Entry entry = library.get(download(track, requestedBy));
+                        if (entry != null) saved.add(entry);
+                    } catch (Exception e) {
+                        MusicBotClient.LOGGER.warn("Download failed for {}", track.source(), e);
+                        errors.add(track.title() + ": " + e.getMessage());
+                    } finally {
+                        pending.decrementAndGet();
+                        if (left.decrementAndGet() == 0) result.complete(new Result(List.copyOf(saved), List.copyOf(errors)));
                     }
-                }
-            });
+                });
+            } catch (RejectedExecutionException e) {
+                pending.decrementAndGet();
+                result.completeExceptionally(e);
+            }
         }
+        return result;
     }
 
     private int download(Track track, String requestedBy) throws Exception {

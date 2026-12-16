@@ -1,14 +1,20 @@
 package de.musicbot.command;
 
 import de.musicbot.MusicBotClient;
+import de.musicbot.api.DownloadResult;
+import de.musicbot.api.LibraryEntry;
+import de.musicbot.api.MusicBotException;
+import de.musicbot.api.PlayMode;
+import de.musicbot.api.PlayResult;
+import de.musicbot.api.RepeatMode;
+import de.musicbot.api.TrackInfo;
 import de.musicbot.audio.MusicPlayer;
-import de.musicbot.audio.MusicPlayer.RepeatMode;
 import de.musicbot.audio.Track;
 import de.musicbot.audio.TrackResolver;
 import de.musicbot.config.BotConfig;
 import de.musicbot.deps.DependencyManager;
 import de.musicbot.library.Library;
-import de.musicbot.library.LibraryDownloader;
+import de.musicbot.service.MusicBotService;
 import de.musicbot.web.WebPanel;
 import net.minecraft.client.Minecraft;
 
@@ -16,10 +22,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.stream.IntStream;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Parses and executes bot commands like {@code play <url>}.
@@ -30,23 +33,21 @@ public class CommandHandler {
 
     private final BotConfig config;
     private final MusicPlayer player;
-    private final TrackResolver resolver;
     private final ChatSender chat;
     private final DependencyManager deps;
     private final Library library;
-    private final LibraryDownloader downloader;
-    private final ExecutorService resolveExecutor = Executors.newFixedThreadPool(2, r -> Thread.ofPlatform().daemon().name("musicbot-resolver").unstarted(r));
+    private final MusicBotService service;
     private volatile CommandSender lastController;
     private WebPanel webPanel;
 
-    public CommandHandler(BotConfig config, MusicPlayer player, ChatSender chat, DependencyManager deps, Library library) {
+    public CommandHandler(BotConfig config, MusicPlayer player, ChatSender chat, Library library, MusicBotService service) {
         this.config = config;
         this.player = player;
         this.chat = chat;
-        this.deps = deps;
+        this.deps = service.deps();
         this.library = library;
-        this.downloader = new LibraryDownloader(config, deps, library);
-        this.resolver = new TrackResolver(config, deps);
+        this.service = service;
+        service.setCommandHandler(this);
         player.setAnnouncer(msg -> Minecraft.getInstance().execute(() -> {
             CommandSender target = lastController;
             if (target != null) chat.reply(target, msg);
@@ -70,10 +71,10 @@ public class CommandHandler {
         MusicBotClient.LOGGER.info("Command from {}: {}", sender.name(), line);
 
         switch (cmd) {
-            case "play", "p", "add" -> play(sender, args, false, false, false);
-            case "playnext", "pn", "next" -> play(sender, args, true, false, false);
-            case "playnow", "pnow" -> play(sender, args, true, true, false);
-            case "playlist", "plist", "pll" -> play(sender, args, false, false, true);
+            case "play", "p", "add" -> play(sender, args, PlayMode.QUEUE, false);
+            case "playnext", "pn", "next" -> play(sender, args, PlayMode.NEXT, false);
+            case "playnow", "pnow" -> play(sender, args, PlayMode.NOW, false);
+            case "playlist", "plist", "pll" -> play(sender, args, PlayMode.QUEUE, true);
             case "skip", "s", "fs" -> skip(sender, args);
             case "stop" -> {
                 player.stop();
@@ -96,7 +97,7 @@ public class CommandHandler {
             case "bob", "headbob", "nod" -> headBob(sender, args);
             case "join" -> join(sender, args);
             case "leave", "leavegroup" -> {
-                sendGameCommand("voicechat leave");
+                service.leaveGroup();
                 reply(sender, "Leaving the voice chat group.");
             }
             case "download", "dl", "save" -> download(sender, args);
@@ -127,7 +128,7 @@ public class CommandHandler {
     }
 
     /** @param wholePlaylist load the whole playlist even for links to a single video inside it */
-    private void play(CommandSender sender, String query, boolean front, boolean now, boolean wholePlaylist) {
+    private void play(CommandSender sender, String query, PlayMode mode, boolean wholePlaylist) {
         if (query.isEmpty()) {
             // "play" without argument acts as resume
             if (!wholePlaylist && player.isPaused() && player.setPaused(false)) {
@@ -140,22 +141,16 @@ public class CommandHandler {
         if (!requireReady(sender)) return;
         boolean loadPlaylist = wholePlaylist || config.loadFullPlaylists;
         reply(sender, (loadPlaylist && TrackResolver.isVideoInPlaylist(query) ? "Loading playlist: " : "Searching: ") + query);
-        resolveExecutor.execute(() -> {
-            try {
-                TrackResolver.Result result = resolver.resolve(query, sender.name(), sender.isOwner(), loadPlaylist);
-                List<Track> tracks = withLibraryCache(result.tracks());
-                enqueueResolved(sender, tracks, result.playlistTitle(), front, now);
-                if (!loadPlaylist && tracks.size() == 1 && TrackResolver.isVideoInPlaylist(query)) {
-                    Minecraft.getInstance().execute(() -> reply(sender, "This video is part of a playlist - "
-                            + config.commandPrefix + "playlist <link> adds the whole playlist."));
-                }
-            } catch (TrackResolver.ResolveException e) {
-                Minecraft.getInstance().execute(() -> reply(sender, e.getMessage()));
-            } catch (Exception e) {
-                MusicBotClient.LOGGER.error("Failed to resolve {}", query, e);
-                Minecraft.getInstance().execute(() -> reply(sender, "Error: " + e.getMessage()));
+        service.play(query, mode, wholePlaylist, sender.name(), sender.isOwner()).whenComplete((result, error) -> Minecraft.getInstance().execute(() -> {
+            if (error != null) {
+                reply(sender, errorMessage(error));
+                return;
             }
-        });
+            replyAdded(sender, result, mode);
+            if (!loadPlaylist && result.found() == 1 && TrackResolver.isVideoInPlaylist(query)) {
+                reply(sender, "This video is part of a playlist - " + config.commandPrefix + "playlist <link> adds the whole playlist.");
+            }
+        }));
     }
 
     private boolean requireReady(CommandSender sender) {
@@ -166,38 +161,31 @@ public class CommandHandler {
         return false;
     }
 
-    /** Replaces tracks that are already downloaded with the local library file. */
-    private List<Track> withLibraryCache(List<Track> tracks) {
-        if (!config.useLibraryCache) return tracks;
-        return tracks.stream().map(t -> {
-            int pos = t.localFile() ? -1 : library.indexOfSource(t.source());
-            Library.Entry entry = pos > 0 ? library.get(pos) : null;
-            return entry == null ? t : library.toTrack(entry, t.requestedBy());
-        }).toList();
+    private void replyAdded(CommandSender sender, PlayResult result, PlayMode mode) {
+        List<TrackInfo> added = result.added();
+        if (added.size() == 1) {
+            TrackInfo t = added.getFirst();
+            if (result.wasPlaying() && mode != PlayMode.NOW) {
+                reply(sender, "Added: " + t.title() + " [" + duration(t.durationSec()) + "]"
+                        + (mode == PlayMode.NEXT ? " (up next)" : " (#" + player.queueSnapshot().size() + ")"));
+            } else if (!config.announceTracks) {
+                reply(sender, "Playing: " + t.title());
+            }
+        } else {
+            reply(sender, "Added " + added.size() + " tracks" + (result.playlistTitle() == null ? "" : " from \"" + result.playlistTitle() + "\"")
+                    + " to the queue" + (result.queueFull() ? " (queue full)" : "") + ".");
+        }
     }
 
-    /** @param playlistTitle name of the playlist the tracks come from, or {@code null} */
-    private void enqueueResolved(CommandSender sender, List<Track> tracks, String playlistTitle, boolean front, boolean now) {
-        Minecraft.getInstance().execute(() -> {
-            boolean wasPlaying = player.currentTrack() != null;
-            int added = player.enqueue(tracks, front);
-            if (added == 0) {
-                reply(sender, "The queue is full (" + config.maxQueueSize + ").");
-                return;
-            }
-            if (now && wasPlaying) player.skip(1);
-            if (added == 1) {
-                Track t = tracks.getFirst();
-                if (wasPlaying && !now) {
-                    reply(sender, "Added: " + t.title() + " [" + t.formattedDuration() + "]" + (front ? " (up next)" : " (#" + player.queueSnapshot().size() + ")"));
-                } else if (!config.announceTracks) {
-                    reply(sender, "Playing: " + t.title());
-                }
-            } else {
-                reply(sender, "Added " + added + " tracks" + (playlistTitle == null ? "" : " from \"" + playlistTitle + "\"")
-                        + " to the queue" + (added < tracks.size() ? " (queue full)" : "") + ".");
-            }
-        });
+    /** Message for a failed action: our own messages as they are, unexpected errors with an "Error:" prefix. */
+    private static String errorMessage(Throwable error) {
+        Throwable cause = MusicBotService.cause(error);
+        return cause instanceof MusicBotException || cause instanceof IllegalArgumentException
+                ? cause.getMessage() : "Error: " + cause.getMessage();
+    }
+
+    private static String duration(long seconds) {
+        return seconds < 0 ? "LIVE" : Track.formatTime(seconds);
     }
 
     // ---------------------------------------------------------------- voice chat groups
@@ -208,25 +196,13 @@ public class CommandHandler {
                     + " - or: " + config.commandPrefix + "join <group name> [password]");
             return;
         }
-        // Group name and password are passed as quoted strings: /voicechat join "name" "password"
         String[] parts = args.split("\\s+", 2);
-        String group = parts[0];
-        String password = parts.length > 1 ? parts[1] : null;
-        if (!isSafeArgument(group) || (password != null && !isSafeArgument(password))) {
+        try {
+            service.joinGroup(parts[0], parts.length > 1 ? parts[1] : null);
+            reply(sender, "Joining group " + parts[0] + "...");
+        } catch (IllegalArgumentException e) {
             reply(sender, "Group name and password must not contain quotes or backslashes.");
-            return;
         }
-        sendGameCommand("voicechat join \"" + group + "\"" + (password == null ? "" : " \"" + password + "\""));
-        reply(sender, "Joining group " + group + "...");
-    }
-
-    private static boolean isSafeArgument(String s) {
-        return !s.isEmpty() && s.length() <= 64 && s.chars().noneMatch(c -> c == '"' || c == '\\' || c < 32);
-    }
-
-    private static void sendGameCommand(String command) {
-        var connection = Minecraft.getInstance().getConnection();
-        if (connection != null) connection.sendCommand(command);
     }
 
     // ---------------------------------------------------------------- library
@@ -245,35 +221,35 @@ public class CommandHandler {
                 return;
             }
             reply(sender, "Saving the current track: " + current.title());
-            downloader.downloadAll(List.of(current), sender.name(), msg -> Minecraft.getInstance().execute(() -> reply(sender, msg)));
-            return;
+        } else {
+            reply(sender, "Searching to save: " + query);
         }
-
-        reply(sender, "Searching to save: " + query);
-        resolveExecutor.execute(() -> {
-            try {
-                List<Track> tracks = resolver.resolve(query, sender.name(), false, config.loadFullPlaylists).tracks();
-                List<Track> missing = tracks.stream().filter(t -> library.indexOfSource(t.source()) < 0).toList();
-                Minecraft.getInstance().execute(() -> {
-                    if (missing.isEmpty()) {
-                        int pos = library.indexOfSource(tracks.getFirst().source());
-                        reply(sender, tracks.size() == 1 ? "Already saved as #" + pos + "." : "All " + tracks.size() + " tracks are already saved.");
-                        return;
-                    }
-                    if (missing.size() > 1) {
-                        reply(sender, "Downloading " + missing.size() + " tracks" + (missing.size() < tracks.size() ? " (" + (tracks.size() - missing.size()) + " already saved)" : "") + "...");
+        service.download(query, sender.name(), msg -> Minecraft.getInstance().execute(() -> reply(sender, msg)))
+                .whenComplete((result, error) -> Minecraft.getInstance().execute(() -> {
+                    if (error != null) {
+                        reply(sender, errorMessage(error));
                     } else {
-                        reply(sender, "Downloading: " + missing.getFirst().title());
+                        replyDownloaded(sender, result);
                     }
-                    downloader.downloadAll(missing, sender.name(), msg -> Minecraft.getInstance().execute(() -> reply(sender, msg)));
-                });
-            } catch (TrackResolver.ResolveException e) {
-                Minecraft.getInstance().execute(() -> reply(sender, e.getMessage()));
-            } catch (Exception e) {
-                MusicBotClient.LOGGER.error("Failed to resolve {}", query, e);
-                Minecraft.getInstance().execute(() -> reply(sender, "Error: " + e.getMessage()));
+                }));
+    }
+
+    private void replyDownloaded(CommandSender sender, DownloadResult result) {
+        int downloads = result.saved().size() + result.errors().size();
+        if (downloads == 0) {
+            List<LibraryEntry> already = result.alreadySaved();
+            reply(sender, already.size() == 1 ? "Already saved as #" + already.getFirst().position() + "." : "All " + already.size() + " tracks are already saved.");
+        } else if (downloads == 1) {
+            if (result.saved().isEmpty()) {
+                reply(sender, "Download failed: " + result.errors().getFirst());
+            } else {
+                LibraryEntry entry = result.saved().getFirst();
+                reply(sender, "Saved as #" + entry.position() + ": " + entry.title());
             }
-        });
+        } else {
+            reply(sender, "Downloads finished: " + result.saved().size() + " saved"
+                    + (result.errors().isEmpty() ? "" : ", " + result.errors().size() + " failed") + ".");
+        }
     }
 
     /** {@code library [page]} or {@code library <search text>} */
@@ -300,7 +276,7 @@ public class CommandHandler {
         }
         int pages = Math.max(1, (positions.size() + PAGE_SIZE - 1) / PAGE_SIZE);
         page = Math.clamp(page, 1, pages);
-        int downloading = downloader.pending();
+        int downloading = service.pendingDownloads();
         reply(sender, header + ", page " + page + "/" + pages + (downloading > 0 ? " | " + downloading + " download(s) running" : "")
                 + " | Play: " + config.commandPrefix + "playlib <no.|all>");
         for (int i = (page - 1) * PAGE_SIZE; i < Math.min(positions.size(), page * PAGE_SIZE); i++) {
@@ -332,17 +308,16 @@ public class CommandHandler {
         } else {
             positions.addAll(library.search(args));
         }
-        List<Track> tracks = positions.stream().map(library::get).filter(Objects::nonNull)
-                .map(e -> library.toTrack(e, sender.name())).toList();
-        if (tracks.isEmpty()) {
-            reply(sender, "Nothing found in the library. " + config.commandPrefix + "library lists all tracks.");
-            return;
+        try {
+            replyAdded(sender, service.playLibrary(positions, PlayMode.QUEUE, sender.name()), PlayMode.QUEUE);
+        } catch (MusicBotException e) {
+            reply(sender, e.reason() == MusicBotException.Reason.NOT_FOUND
+                    ? "Nothing found in the library. " + config.commandPrefix + "library lists all tracks." : e.getMessage());
         }
-        enqueueResolved(sender, tracks, null, false, false);
     }
 
     private void libraryRemove(CommandSender sender, String args) {
-        Library.Entry removed = library.remove(parseInt(args, -1));
+        LibraryEntry removed = service.removeFromLibrary(parseInt(args, -1));
         reply(sender, removed == null ? "Usage: " + config.commandPrefix + "libremove <no.>" : "Deleted from the library: " + removed.title());
     }
 
@@ -434,9 +409,7 @@ public class CommandHandler {
             reply(sender, "Usage: " + config.commandPrefix + "volume <0-200>");
             return;
         }
-        player.setVolume(vol);
-        config.volume = vol;
-        config.save();
+        service.setVolume(vol);
         reply(sender, "Volume: " + vol + "%");
     }
 
@@ -452,18 +425,15 @@ public class CommandHandler {
             // a number sets the strength
             try {
                 float strength = Float.parseFloat(a);
-                if (strength < 1 || strength > 45) throw new NumberFormatException();
-                config.headBobStrength = strength;
-                config.headBob = true;
-                config.save();
+                if (!(strength >= 1 && strength <= 45)) throw new NumberFormatException();
+                service.setHeadBobStrength(strength);
                 reply(sender, "Head bobbing on, strength " + Math.round(strength) + "°.");
             } catch (NumberFormatException e) {
                 reply(sender, "Usage: " + config.commandPrefix + "bob [on|off|1-45]");
             }
             return;
         }
-        config.headBob = enable;
-        config.save();
+        service.setHeadBob(enable);
         reply(sender, "Head bobbing " + (enable ? "on" : "off") + ".");
     }
 
@@ -493,7 +463,7 @@ public class CommandHandler {
             return;
         }
         reply(sender, "Updating yt-dlp...");
-        resolveExecutor.execute(() -> {
+        Thread.ofPlatform().daemon().name("musicbot-update").start(() -> {
             String result = deps.updateYtDlp();
             Minecraft.getInstance().execute(() -> reply(sender, result));
         });
@@ -594,7 +564,7 @@ public class CommandHandler {
     }
 
     /** Parses "90", "1:30" or "1:02:03" into seconds, -1 if invalid. */
-    static long parseTime(String s) {
+    public static long parseTime(String s) {
         s = s.trim();
         if (s.isEmpty()) return -1;
         long total = 0;
@@ -610,10 +580,5 @@ public class CommandHandler {
             }
         }
         return total;
-    }
-
-    public void shutdown() {
-        resolveExecutor.shutdownNow();
-        downloader.shutdown();
     }
 }

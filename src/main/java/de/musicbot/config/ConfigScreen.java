@@ -141,6 +141,10 @@ public final class ConfigScreen {
                 .setTooltip(tooltip("webPanelPassword"))
                 .setErrorSupplier(v -> v.isBlank() ? Optional.empty() : v.length() < 8 ? error("passwordLength") : Optional.empty())
                 .setSaveConsumer(v -> config.webPanelPassword = v).build());
+        web.addEntry(entries.startStrList(name("webApiCorsOrigins"), config.webApiCorsOrigins)
+                .setDefaultValue(defaults.webApiCorsOrigins).setTooltip(tooltip("webApiCorsOrigins"))
+                .setCellErrorSupplier(v -> v.isBlank() || v.contains(" ") ? error("noSpaces") : Optional.empty())
+                .setSaveConsumer(v -> config.webApiCorsOrigins = new ArrayList<>(v.stream().map(String::trim).toList())).build());
 
         ConfigCategory tools = category(builder, "tools");
         tools.addEntry(bool("autoDownloadDependencies", config.autoDownloadDependencies, defaults.autoDownloadDependencies, v -> config.autoDownloadDependencies = v));

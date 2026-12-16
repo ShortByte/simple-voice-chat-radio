@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- API for other apps and mods, see [API.md](API.md):
+  - REST API under `/api/v1` on the web panel's server: JSON endpoints for everything the panel can do, and a live
+    event stream (Server-Sent Events) for new tracks, state changes, library changes and the log
+  - Java API for other Fabric mods in the package `de.musicbot.api`, with events and a `musicbot` entrypoint
+  - New option `webApiCorsOrigins`: web pages on other addresses that may use the API from the browser
+- Wrong web panel passwords are now limited to one attempt per second in total
+
 ## 1.1.1
 
 - Supports Minecraft 26.4

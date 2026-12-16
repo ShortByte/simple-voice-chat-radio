@@ -168,6 +168,12 @@ public class BotConfig {
     /** Password for the web panel. Generated randomly on first start if empty. */
     public String webPanelPassword = "";
 
+    /**
+     * Web pages on other addresses that may use the REST API from the browser (CORS), e.g. "http://localhost:3000".
+     * "*" allows every page; they still need the password.
+     */
+    public List<String> webApiCorsOrigins = new ArrayList<>();
+
     /** Nod the bot's head to the beat while music is playing. */
     public boolean headBob = true;
 
@@ -330,6 +336,7 @@ public class BotConfig {
         if (ytDlpExtraArgs == null) ytDlpExtraArgs = new ArrayList<>();
         if (joinCommands == null) joinCommands = new ArrayList<>();
         if (serverSwitchCommands == null) serverSwitchCommands = new ArrayList<>();
+        if (webApiCorsOrigins == null) webApiCorsOrigins = new ArrayList<>();
         if (commandPrefix == null || commandPrefix.isBlank()) commandPrefix = "!";
         if (replyMode == null) replyMode = ReplyMode.WHISPER;
         if (whisperCommand == null || whisperCommand.isBlank()) whisperCommand = "msg {player} {message}";

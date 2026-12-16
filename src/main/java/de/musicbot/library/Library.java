@@ -37,11 +37,18 @@ public class Library {
     private final Path dir;
     private final Path index;
     private final List<Entry> entries = new ArrayList<>();
+    private volatile Runnable changeListener = () -> {
+    };
 
     public Library(Path dir) {
         this.dir = dir.toAbsolutePath().normalize();
         this.index = this.dir.resolve("library.json");
         load();
+    }
+
+    /** Called after an entry was added or removed, while the library is locked. */
+    public void setChangeListener(Runnable changeListener) {
+        this.changeListener = changeListener;
     }
 
     public Path dir() {
@@ -99,6 +106,7 @@ public class Library {
         if (existing > 0) return existing;
         entries.add(entry);
         save();
+        changeListener.run();
         return entries.size();
     }
 
@@ -112,6 +120,7 @@ public class Library {
         if (position < 1 || position > entries.size()) return null;
         Entry removed = entries.remove(position - 1);
         save();
+        changeListener.run();
         try {
             Files.deleteIfExists(dir.resolve(removed.file()));
         } catch (IOException e) {

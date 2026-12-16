@@ -7,7 +7,7 @@
 	"config.musicbot.category.playback": "Playback",
 	"config.musicbot.category.library": "Library",
 	"config.musicbot.category.voice": "Voice Chat",
-	"config.musicbot.category.web": "Web Panel",
+	"config.musicbot.category.web": "Web Panel & API",
 	"config.musicbot.category.tools": "Tools",
 
 	"config.musicbot.owners": "Owners",
@@ -89,6 +89,8 @@
 	"config.musicbot.webPanelPort.tooltip": "Port the web panel listens on.",
 	"config.musicbot.webPanelPassword": "Password",
 	"config.musicbot.webPanelPassword.tooltip": "Password for the web panel. Leave empty to generate a new random one.",
+	"config.musicbot.webApiCorsOrigins": "Allowed web apps (CORS)",
+	"config.musicbot.webApiCorsOrigins.tooltip": "Web pages on other addresses that may use the REST API from the browser, e.g. http://localhost:3000. * allows every page. They still need the password.",
 
 	"config.musicbot.autoDownloadDependencies": "Download missing tools",
 	"config.musicbot.autoDownloadDependencies.tooltip": "Download yt-dlp, ffmpeg and Deno automatically if they are missing.",

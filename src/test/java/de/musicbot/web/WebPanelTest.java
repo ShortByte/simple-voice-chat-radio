@@ -8,6 +8,7 @@ import de.musicbot.command.CommandHandler;
 import de.musicbot.config.BotConfig;
 import de.musicbot.deps.DependencyManager;
 import de.musicbot.library.Library;
+import de.musicbot.service.MusicBotService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -43,9 +44,11 @@ class WebPanelTest {
         MusicPlayer player = new MusicPlayer(config, deps);
         Library library = new Library(dir.resolve("library"));
         ChatSender chat = new ChatSender(config);
-        CommandHandler commands = new CommandHandler(config, player, chat, deps, library);
-        panel = new WebPanel(config, player, library, deps, commands, () -> "TestBot", Runnable::run);
-        chat.setWebLog(panel::log);
+        MusicBotService service = new MusicBotService(config, player, library, deps, () -> "TestBot", Runnable::run, command -> {
+        });
+        new CommandHandler(config, player, chat, library, service);
+        panel = new WebPanel(config, service);
+        chat.setWebLog(service::log);
         panel.start();
         base = "http://127.0.0.1:" + config.webPanelPort;
     }

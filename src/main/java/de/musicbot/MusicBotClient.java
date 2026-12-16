@@ -2,6 +2,8 @@ package de.musicbot;
 
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import de.musicbot.api.MusicBot;
+import de.musicbot.api.MusicBotEntrypoint;
 import de.musicbot.audio.MusicPlayer;
 import de.musicbot.command.ChatSender;
 import de.musicbot.command.CommandHandler;
@@ -10,11 +12,13 @@ import de.musicbot.compat.McCompat;
 import de.musicbot.config.BotConfig;
 import de.musicbot.deps.DependencyManager;
 import de.musicbot.library.Library;
+import de.musicbot.service.MusicBotService;
 import de.musicbot.voice.GroupInvite;
 import de.musicbot.voice.ServerSwitchGroup;
 import de.musicbot.web.WebPanel;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
+import net.fabricmc.loader.api.entrypoint.EntrypointContainer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -60,10 +64,15 @@ public class MusicBotClient implements ClientModInitializer {
         player = new MusicPlayer(config, deps);
         chat = new ChatSender(config);
         Library library = new Library(FabricLoader.getInstance().getGameDir().resolve(MOD_ID).resolve("library"));
-        commands = new CommandHandler(config, player, chat, deps, library);
-        WebPanel webPanel = new WebPanel(config, player, library, deps, commands,
-                () -> Minecraft.getInstance().getUser().getName(), task -> Minecraft.getInstance().execute(task));
-        chat.setWebLog(webPanel::log);
+        MusicBotService service = new MusicBotService(config, player, library, deps,
+                () -> Minecraft.getInstance().getUser().getName(), task -> Minecraft.getInstance().execute(task),
+                command -> {
+                    ClientPacketListener connection = Minecraft.getInstance().getConnection();
+                    if (connection != null) connection.sendCommand(command);
+                });
+        commands = new CommandHandler(config, player, chat, library, service);
+        WebPanel webPanel = new WebPanel(config, service);
+        chat.setWebLog(service::log);
         commands.setWebPanel(webPanel);
         if (config.webPanel) {
             try {
@@ -110,7 +119,7 @@ public class MusicBotClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
             webPanel.stop();
             player.shutdown();
-            commands.shutdown();
+            service.shutdown();
         });
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, context) -> dispatcher.register(
@@ -124,6 +133,15 @@ public class MusicBotClient implements ClientModInitializer {
                                     commands.handle(localSender(), StringArgumentType.getString(ctx, "command"));
                                     return 1;
                                 }))));
+
+        MusicBot.init(service);
+        for (EntrypointContainer<MusicBotEntrypoint> entrypoint : FabricLoader.getInstance().getEntrypointContainers("musicbot", MusicBotEntrypoint.class)) {
+            try {
+                entrypoint.getEntrypoint().onMusicBotReady(service);
+            } catch (Throwable t) {
+                LOGGER.error("Music bot integration of mod {} failed", entrypoint.getProvider().getMetadata().getId(), t);
+            }
+        }
 
         LOGGER.info("MusicBot loaded. Owners: {}, Members: {}", config.owners, config.members);
     }
@@ -180,6 +198,7 @@ public class MusicBotClient implements ClientModInitializer {
         config.headBobSway = fresh.headBobSway;
         // the password applies immediately; webPanel, webPanelBind and webPanelPort need a restart
         config.webPanelPassword = fresh.webPanelPassword;
+        config.webApiCorsOrigins = fresh.webApiCorsOrigins;
         player.setVolume(config.volume);
         compilePatterns();
     }

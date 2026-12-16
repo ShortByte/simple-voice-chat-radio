@@ -1,6 +1,8 @@
 package de.musicbot.audio;
 
 import de.musicbot.MusicBotClient;
+import de.musicbot.api.RepeatMode;
+import de.musicbot.api.TrackEndReason;
 import de.musicbot.config.BotConfig;
 import de.musicbot.deps.DependencyManager;
 
@@ -18,8 +20,17 @@ import java.util.function.Consumer;
  */
 public class MusicPlayer {
 
-    public enum RepeatMode {
-        OFF, ONE, ALL
+    /**
+     * Receives player events. Called while the player is locked: implementations must only hand them over to
+     * another thread.
+     */
+    public interface Listener {
+        void trackStarted(Track track);
+
+        void trackEnded(Track track, TrackEndReason reason);
+
+        /** Track, queue, pause, volume, repeat or position changed. */
+        void changed();
     }
 
     private final BotConfig config;
@@ -33,6 +44,19 @@ public class MusicPlayer {
     private RepeatMode repeat = RepeatMode.OFF;
     private volatile Consumer<String> announcer = msg -> {
     };
+    private volatile Listener listener = new Listener() {
+        @Override
+        public void trackStarted(Track track) {
+        }
+
+        @Override
+        public void trackEnded(Track track, TrackEndReason reason) {
+        }
+
+        @Override
+        public void changed() {
+        }
+    };
 
     public MusicPlayer(BotConfig config, DependencyManager deps) {
         this.config = config;
@@ -43,6 +67,10 @@ public class MusicPlayer {
     /** Receives status messages (now playing, errors) that should be sent to the controlling player. */
     public void setAnnouncer(Consumer<String> announcer) {
         this.announcer = announcer;
+    }
+
+    public void setListener(Listener listener) {
+        this.listener = listener;
     }
 
     // ---------------------------------------------------------------- audio thread
@@ -94,19 +122,24 @@ public class MusicPlayer {
      * Adds tracks to the queue.
      *
      * @param front insert at the start of the queue instead of the end
+     * @param now   also skip the current track, so the first new track plays right away
      * @return number of tracks actually added
      */
-    public synchronized int enqueue(List<Track> tracks, boolean front) {
+    public synchronized int enqueue(List<Track> tracks, boolean front, boolean now) {
         int space = config.maxQueueSize - queue.size();
         List<Track> toAdd = tracks.subList(0, Math.max(0, Math.min(space, tracks.size())));
-        if (front) {
+        if (toAdd.isEmpty()) return 0;
+        if (front || now) {
             queue.addAll(0, toAdd);
         } else {
             queue.addAll(toAdd);
         }
         if (current == null) {
             startNext();
+        } else if (now) {
+            skip(1);
         }
+        listener.changed();
         return toAdd.size();
     }
 
@@ -120,9 +153,11 @@ public class MusicPlayer {
         }
         stream.close();
         current = null;
+        listener.trackEnded(stream.track(), TrackEndReason.SKIPPED);
         if (repeat == RepeatMode.ALL) queue.add(stream.track());
         paused = false;
         startNext();
+        listener.changed();
         return stream.track();
     }
 
@@ -131,7 +166,11 @@ public class MusicPlayer {
         AudioStream stream = current;
         current = null;
         paused = false;
-        if (stream != null) stream.close();
+        if (stream != null) {
+            stream.close();
+            listener.trackEnded(stream.track(), TrackEndReason.STOPPED);
+        }
+        listener.changed();
     }
 
     public synchronized boolean seek(long seconds) {
@@ -139,12 +178,16 @@ public class MusicPlayer {
         if (stream == null) return false;
         stream.close();
         current = null;
-        return play(stream.track(), seconds, false);
+        boolean started = play(stream.track(), seconds, false, false);
+        if (!started) listener.trackEnded(stream.track(), TrackEndReason.ERROR);
+        listener.changed();
+        return started;
     }
 
     public synchronized boolean setPaused(boolean paused) {
         if (current == null) return false;
         this.paused = paused;
+        listener.changed();
         return true;
     }
 
@@ -154,6 +197,7 @@ public class MusicPlayer {
 
     public void setVolume(int volume) {
         this.volume = Math.clamp(volume, 0, 200);
+        listener.changed();
     }
 
     public int getVolume() {
@@ -162,6 +206,7 @@ public class MusicPlayer {
 
     public synchronized void setRepeat(RepeatMode repeat) {
         this.repeat = repeat;
+        listener.changed();
     }
 
     public synchronized RepeatMode getRepeat() {
@@ -170,18 +215,22 @@ public class MusicPlayer {
 
     public synchronized void shuffle() {
         Collections.shuffle(queue);
+        listener.changed();
     }
 
     public synchronized int clearQueue() {
         int size = queue.size();
         queue.clear();
+        listener.changed();
         return size;
     }
 
     /** @param index 1-based queue position */
     public synchronized Track remove(int index) {
         if (index < 1 || index > queue.size()) return null;
-        return queue.remove(index - 1);
+        Track removed = queue.remove(index - 1);
+        listener.changed();
+        return removed;
     }
 
     /** Moves a track between two 1-based queue positions. */
@@ -189,6 +238,7 @@ public class MusicPlayer {
         if (from < 1 || from > queue.size() || to < 1 || to > queue.size()) return null;
         Track track = queue.remove(from - 1);
         queue.add(to - 1, track);
+        listener.changed();
         return track;
     }
 
@@ -220,27 +270,33 @@ public class MusicPlayer {
         stream.close();
 
         String error = stream.error();
-        if (error != null) {
-            announcer.accept("Error playing \"" + stream.track().title() + "\": " + error);
-        } else if (repeat == RepeatMode.ONE) {
-            if (play(stream.track(), 0, false)) return;
-        } else if (repeat == RepeatMode.ALL) {
-            queue.add(stream.track());
-        }
-        if (!startNext() && error == null) {
-            announcer.accept("The queue is empty - playback finished.");
+        listener.trackEnded(stream.track(), error != null ? TrackEndReason.ERROR : TrackEndReason.FINISHED);
+        try {
+            if (error != null) {
+                announcer.accept("Error playing \"" + stream.track().title() + "\": " + error);
+            } else if (repeat == RepeatMode.ONE) {
+                if (play(stream.track(), 0, false, true)) return;
+            } else if (repeat == RepeatMode.ALL) {
+                queue.add(stream.track());
+            }
+            if (!startNext() && error == null) {
+                announcer.accept("The queue is empty - playback finished.");
+            }
+        } finally {
+            listener.changed();
         }
     }
 
     /** Starts the next queued track that can be launched. */
     private boolean startNext() {
         while (!queue.isEmpty()) {
-            if (play(queue.removeFirst(), 0, config.announceTracks)) return true;
+            if (play(queue.removeFirst(), 0, config.announceTracks, true)) return true;
         }
         return false;
     }
 
-    private boolean play(Track track, long offset, boolean announce) {
+    /** @param started tell the listener that the track started (false when seeking) */
+    private boolean play(Track track, long offset, boolean announce, boolean started) {
         AudioStream stream = new AudioStream(track, offset);
         try {
             stream.start(config, deps);
@@ -250,6 +306,7 @@ public class MusicPlayer {
             return false;
         }
         current = stream;
+        if (started) listener.trackStarted(track);
         if (announce) {
             announcer.accept("▶ " + track.title() + " [" + track.formattedDuration() + "]");
         }

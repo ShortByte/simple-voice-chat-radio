@@ -12,6 +12,7 @@ chat commands, private messages or a web panel in your browser.
 - Joins voice chat groups automatically when an owner or member invites it
 - **Library:** download songs once and replay them later without streaming
 - **Web panel** to control the bot from any device in your home network
+- **API** for other apps (REST with live events) and other mods (Java), see [API.md](API.md)
 - Downloads yt-dlp, ffmpeg and Deno by itself, and needs no audio device (works over Remote Desktop and on headless PCs)
 - Nods its head to the beat of the music
 
@@ -189,6 +190,17 @@ e.g. `http://192.168.1.50:8095`. The bot shows the exact address in chat when it
 - The connection is plain, unencrypted HTTP. It is meant for your home network. **Do not** expose it to the
   internet through port forwarding.
 
+### API
+
+The same server offers a **REST API** under `/api/v1` with the same password, so other apps (scripts, Discord bots,
+home automation, your own dashboard) can do everything the panel does: play, skip, queue, library, volume, voice chat
+groups and more. A live event stream reports new tracks and changes as they happen. Other **Fabric mods** can use the
+Java API in `de.musicbot.api`. See **[API.md](API.md)** for the reference and examples.
+
+```sh
+curl -H "Authorization: Bearer <password>" -X POST http://192.168.1.50:8095/api/v1/play -d '{"query": "lofi hip hop"}'
+```
+
 ## Voice chat groups
 
 When an owner or member invites the bot with `/voicechat invite BotName`, it accepts the invite automatically,
@@ -284,7 +296,8 @@ All options are stored in `config/musicbot.json`. If you edit the file by hand, 
 | `useLibraryCache` | `true` | Play links that are already saved from the library instead of streaming them |
 | `webPanel` | `false` | Start the web panel (restart required) |
 | `webPanelBind` / `webPanelPort` | `0.0.0.0` / `8095` | Address and port of the panel (`127.0.0.1` = this PC only) |
-| `webPanelPassword` | random | Password for the panel |
+| `webPanelPassword` | random | Password for the panel and the API |
+| `webApiCorsOrigins` | `[]` | Web pages on other addresses that may use the API from the browser, e.g. `["http://localhost:3000"]` (see [API.md](API.md#web-apps-on-other-addresses-cors)) |
 | `headBob` | `true` | Nod to the beat (beat detection in the bass) |
 | `headBobStrength` | `12` | How far the head nods, in degrees (1-45) |
 | `headBobSway` | `true` | Also turn the head slightly left/right |
